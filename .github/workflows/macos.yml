@@ -1,0 +1,82 @@
+name: macOS
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: ${{ github.event_name == 'pull_request' && 'Tests' || 'Release' }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27
+        shell: zsh -e {0}
+        run: |
+          mkdir -p .tmp
+          export TMPDIR="$PWD/.tmp/"
+          # Prefer stable releases, then the newest available preview.
+          versions=(/Applications/Xcode_27*.app(NnOn) /Applications/Xcode.app)
+          stable=()
+          for app in "${versions[@]}"; do
+            if [[ "$app" =~ '/Xcode_27([.][0-9]+)*[.]app$' ]]; then stable+=("$app"); fi
+          done
+          for app in "${stable[@]}" "${versions[@]}"; do
+            [[ -d "$app/Contents/Developer" ]] || continue
+            export DEVELOPER_DIR="$app/Contents/Developer"
+            if xcodebuild -version | grep -q '^Xcode 27'; then
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+              echo "TMPDIR=$TMPDIR" >> "$GITHUB_ENV"
+              xcodebuild -version
+              swift --version
+              exit 0
+            fi
+          done
+          echo "::error::Xcode 27 is required"
+          exit 1
+
+      - name: Unit and integration tests
+        if: github.event_name == 'pull_request'
+        run: |
+          swift test --scratch-path .tmp/test-build --cache-path .tmp/swiftpm \
+            --config-path .tmp/swiftpm-config --security-path .tmp/swiftpm-security
+
+      - name: XCUITest and localization
+        if: github.event_name == 'pull_request' && !cancelled()
+        run: ./Scripts/test-ui.sh
+
+      - name: Upload XCTest report and screenshots
+        if: github.event_name == 'pull_request' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GitClient-UI
+          path: out/bin/*/TestResults/
+          if-no-files-found: error
+
+      - name: Build and package release
+        if: github.event_name == 'push'
+        run: |
+          for platform in arm64 x86_64 universal; do
+            ./Scripts/build-app.sh "$platform"
+            dir="out/bin/$platform"
+            ditto -c -k --keepParent "$dir/Git для macOS.app" "$dir/GitClient.zip"
+          done
+
+      - name: Upload release builds
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: GitClient-${{ github.sha }}
+          path: out/bin/*/GitClient.zip
+          compression-level: 0
+          if-no-files-found: error
