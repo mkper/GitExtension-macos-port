@@ -101,6 +101,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::notice::Release $GITHUB_REF_NAME already exists; preserving its assets"
+            exit 0
+          fi
           mkdir -p assets
           cp release/*/GitClient-*.dmg assets/
           (cd assets && sha256sum GitClient-*.dmg > SHA256SUMS.txt)
